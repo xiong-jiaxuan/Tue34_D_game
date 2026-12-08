@@ -1,0 +1,114 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>惡魔賭局 — Devil's Gamble</title>
+<link rel="stylesheet" href="/static/css/style.css">
+</head>
+<body>
+<canvas id="scene" aria-label="3D 賭桌場景"></canvas>
+<div id="flash" aria-hidden="true"></div>
+
+<!-- 簽署免責聲明（命名＋選模式） -->
+<section id="sign" class="overlay">
+  <div class="paper">
+    <h1>GENERAL RELEASE OF LIABILITY</h1>
+    <p class="story">永夜暗巷的第 n 號地下室，只收『靈魂與壽命』的賭局。簽下名字，坐到他對面。<br>……你做好準備，賭上自己的一切了嗎？</p>
+    <label for="name-input" class="lbl">ENTER NAME 輸入名稱</label>
+    <div class="name-row">
+      <input id="name-input" maxlength="12" autocomplete="off" placeholder="你的名字" aria-label="玩家名稱">
+      <button id="key-back" class="key" type="button" aria-label="退格">⌫</button>
+    </div>
+    <div id="keypad" class="keypad" aria-label="字母鍵盤"></div>
+    <div class="tabs" role="tablist" aria-label="房間">
+      <button class="tab" role="tab" data-tab="create" aria-selected="true" type="button">建立房間</button>
+      <button class="tab" role="tab" data-tab="join" aria-selected="false" type="button">加入房間</button>
+    </div>
+    <div id="tab-create">
+      <div class="modes" role="radiogroup" aria-label="遊戲模式">
+        <button class="mode" data-mode="beginner" role="radio" aria-checked="true" type="button">
+          <b>新手模式</b><span id="mode-desc-beginner"></span></button>
+        <button class="mode" data-mode="pro" role="radio" aria-checked="false" type="button">
+          <b>進階模式</b><span id="mode-desc-pro"></span></button>
+      </div>
+      <label class="solo"><input type="checkbox" id="solo"> 單人練習：對戰莊家 AI（不需要朋友）</label>
+    </div>
+    <div id="tab-join" hidden>
+      <label for="room-input" class="lbl">ROOM CODE 房號</label>
+      <input id="room-input" maxlength="5" autocomplete="off" placeholder="例如 K7QX2" aria-label="房號">
+      <p class="story">向房主索取 5 碼房號，或直接開啟房主分享的連結。</p>
+    </div>
+    <div class="sign-actions">
+      <button id="sign-btn" class="primary" type="button">簽署並建立房間</button>
+      <button id="resume-btn" class="secondary" type="button" hidden>回到上一局</button>
+    </div>
+    <p id="sign-msg" class="msg" role="alert"></p>
+  </div>
+</section>
+
+<!-- 等待對手 -->
+<section id="waiting" class="overlay" hidden>
+  <div class="panel">
+    <div class="roman">ROOM</div>
+    <h2 id="wait-code" aria-label="房號"></h2>
+    <p>把房號或連結傳給朋友，對方加入後賭局立刻開始。<br><span class="dots">等待對手簽署中……</span></p>
+    <div class="sign-actions">
+      <button id="wait-copy" class="primary" type="button">複製邀請連結</button>
+      <button id="wait-cancel" class="secondary" type="button">取消房間</button>
+    </div>
+  </div>
+</section>
+
+<!-- 遊戲 HUD -->
+<main id="hud" hidden>
+
+  <div class="leftcol">
+  <div id="board" class="board" aria-live="polite">
+    <div class="stage" id="stage"></div>
+    <div class="row" id="row-dealer"></div>
+    <div class="row" id="row-me"></div>
+    <div class="ammo" id="ammo"></div>
+    <div id="timer" class="timer" hidden><i></i><span></span></div>
+  </div>
+  <div class="corner">
+    <button id="btn-log" class="mini" type="button">紀錄</button>
+    <button id="btn-fx" class="mini" type="button" aria-pressed="true">鏡頭效果：開</button>
+    <button id="btn-skip" class="mini" type="button" hidden>跳過演出 ⏭</button>
+    <button id="btn-quit" class="mini" type="button">放棄</button>
+  </div>
+  <aside id="logbox" class="logbox" hidden><b>戰況紀錄</b><ol id="log"></ol></aside>
+  </div>
+  <div id="opp-items" class="opp-items" aria-label="莊家的道具"></div>
+
+  <div class="bottom">
+    <div id="subtitle" class="subtitle" role="status" aria-live="polite"></div>
+    <div id="hint" class="hint"></div>
+    <div class="actions">
+      <button id="shoot-opp" class="act danger" type="button">🔫 對莊家開槍</button>
+      <button id="shoot-self" class="act" type="button">🔫 對自己開槍</button>
+      <button id="steal-cancel" class="act" type="button" hidden>取消偷取</button>
+    </div>
+    <div id="items" class="items" aria-label="你的道具"></div>
+    <div id="iteminfo" class="iteminfo" hidden></div>
+  </div>
+</main>
+
+<!-- 本局結算 / 整場結算 -->
+<section id="result" class="overlay" hidden>
+  <div class="panel">
+    <div id="result-roman" class="roman"></div>
+    <h2 id="result-title"></h2>
+    <p id="result-sub"></p>
+    <p id="result-count" class="count" role="status" aria-live="polite"></p>
+    <div class="sign-actions" id="result-actions"></div>
+  </div>
+</section>
+
+<div id="reveal" class="reveal" hidden role="status" aria-live="polite"></div>
+<div id="toast" class="toast" role="alert" hidden></div>
+<div id="noscene" class="noscene" hidden role="alert" title="點一下可關閉">3D 場景沒有啟動。</div>
+
+<script type="module" src="/static/js/main.js"></script>
+</body>
+</html>

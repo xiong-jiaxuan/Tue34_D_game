@@ -1,0 +1,13 @@
+# Render Blueprint：render.com → New → Blueprint 指向此 repo 即可
+services:
+  - type: web
+    name: devils-gamble
+    runtime: python
+    plan: free
+    buildCommand: pip install -r requirements.txt
+    # 遊戲狀態存在記憶體＋instance/games/*.json，所以只能用 1 個 worker（多執行緒即可）
+    startCommand: gunicorn app:app --workers 1 --threads 8 --bind 0.0.0.0:$PORT
+    healthCheckPath: /healthz
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.12.3
