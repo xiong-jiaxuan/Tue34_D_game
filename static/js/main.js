@@ -2,13 +2,16 @@ import * as api from "./api.js";
 import * as ui from "./ui.js";
 import { createScene } from "./scene.js";
 import * as sound from "./sound.js";
+import { runItemBoxes } from "./itembox.js";
+import { playItemFx, flyItem } from "./itemfx.js";
+import { slot, TY } from "./world.js";
 
 const $ = (id) => document.getElementById(id);
 const FAST = new URLSearchParams(location.search).has("fast");   // 測試用：縮短演出等待
 const wait = (ms) => new Promise((r) => setTimeout(r, FAST ? 15 : ms));
 const HOVER = window.matchMedia("(hover: hover)").matches;
 const POLL_MS = FAST ? 150 : 1000;
-const REVEAL_MS = FAST ? 300 : 3000;      // 裝彈揭示停留時間（不可跳過）
+const REVEAL_MS = FAST ? 300 : 5000;      // 裝彈揭示停留時間（不可跳過）
 
 let meta = null, state = null, scene = null;
 let mode = "beginner", tab = "create";
@@ -298,7 +301,7 @@ async function sendAck() {
 
 function tickTimer() {
   tickRoundCount();
-  if (!state || !timerBase || !state.time_limit || state.phase !== "await_human") { ui.setTimer(null); return; }
+  if (!state || !timerBase || !state.time_limit || (state.phase !== "await_human" && state.phase !== "await_steal")) { ui.setTimer(null); return; }
   const left = timerBase.remaining - (performance.now() - timerBase.at) / 1000;
   ui.setTimer(Math.max(0, left), state.time_limit);
   if (left <= 0 && !busy && !playing) { timerBase = null; poll(); }
@@ -387,6 +390,89 @@ function eventScript(ev) {
   return lines;
 }
 
+// 把目前應在桌面上的道具畫出來（雙方都顯示）
+function showShelf(shelf) {
+  state = { ...state, phase: "dealing", can: { ...state.can, shoot: false, items: [], steal: [] },
+    players: state.players.map((pl, p) => ({ ...pl, items: [...shelf[p]] })) };
+  if (scene) safe(() => scene.update(state, meta));
+}
+
+// 道具使用動畫：從桌面格子拿起 → 移到使用者面前旋轉展示 → 縮小消失
+const fxCtx = () => ({ kit: scene.kit, slot, TY, skipped: () => skip, fast: FAST, sound: (n) => sound.play(n), scene,
+  overlay(html, ms) {
+    const d = document.createElement("div");
+    d.innerHTML = html; d.style.cssText = "position:fixed;left:50%;top:44%;transform:translate(-50%,-50%);z-index:55;pointer-events:none";
+    document.body.appendChild(d);
+    d.animate([{ opacity: 0 }, { opacity: 1, offset: 0.15 }, { opacity: 1, offset: 0.8 }, { opacity: 0 }], { duration: ms });
+    setTimeout(() => d.remove(), ms);
+  } });
+async function useAnim(key, owner, user, index, ev) {
+  if (!scene) return hold(1500);
+  await playItemFx(fxCtx(), key, owner, user, index, ev || {});
+}
+
+// 道具盒階段：擺完後新道具留在桌面上
+async function itemPhase(grants, shelf, finalState) {
+  const added = [0, 1].map((p) => grants.filter((e) => e.actor === p).flatMap((e) => e.added || []));
+  if (scene && (added[0].length || added[1].length)) {
+    if (!FAST && !skip) {                       // 發道具前：槍放回桌面中央，等手收回
+      safe(() => { scene.fx("release"); scene.fx("reset-aim"); });
+      await hold(900);
+    }
+    showShelf(shelf);
+    const key = grants[0].seq;
+    try {
+      await runItemBoxes(scene.kit, added[0], added[1], { me: shelf[0].length, dealer: shelf[1].length }, {
+        solo: finalState.vs_ai,
+        sync: async (n) => { try { const r = await api.box(key, n); return r.ok ? r.opp : null; } catch { return null; } },
+        hint: (t) => ui.hint(t), sound: (name) => sound.play(name),
+      });
+    } catch (e) { console.error(e); }
+  }
+  shelf[0].push(...added[0]); shelf[1].push(...added[1]);
+  showShelf(shelf);
+}
+
+// 可被「跳過演出」中斷的等待
+async function hold(ms) {
+  for (let t = 0; t < ms && !skip; t += 100) await wait(100);
+}
+
+// 瞄準(1.5s) → 擊發效果(1.5s) → 血量變化(1s)；瞄準階段實彈與空包彈完全相同
+async function playShot(ev) {
+  const toSelf = ev.target === ev.actor;
+  const target = (ev.actor === 0) === toSelf ? "self" : "opp";
+  ui.subtitle("");
+  // 先拿起槍到面前，再瞄準
+  if (scene) safe(() => scene.fx("grab", { actor: ev.actor }));
+  await hold(900);
+  if (scene) safe(() => scene.fx("aim", { target }));
+  sound.play("arm");
+  await hold(500);
+  sound.play("heartbeat");
+  await hold(1000);
+  applyFx(ev);
+  ui.subtitle(ev.text);
+  if (ev.shell === "live" && !skip) sound.play("ring");
+  await hold(1500);
+  render(ev.hp);
+  if (scene) safe(() => scene.setHp(ev.hp));
+  if (ev.shell === "live") hpPopup(`-${ev.damage}`, ev.target === 0);
+  await hold(ev.hp && Object.values(ev.hp).includes(0) ? 3500 : 1000);
+}
+
+function hpPopup(text, mine) {
+  const d = document.createElement("div");
+  d.textContent = `${mine ? "你" : "對手"} ${text} ⚡`;
+  d.style.cssText = `position:fixed;left:50%;top:${mine ? 62 : 30}%;transform:translateX(-50%);z-index:50;pointer-events:none;color:#ff4d3d;font:bold 2.4rem serif;text-shadow:0 0 12px #000`;
+  document.body.appendChild(d);
+  d.animate([{ opacity: 1, marginTop: "0" }, { opacity: 0, marginTop: "-50px" }], { duration: 1200, fill: "forwards" });
+  setTimeout(() => d.remove(), 1200);
+}
+
+// 演出中仍定期連線，避免對手看到「離線」（不推進 seq，事件不會遺失）
+setInterval(() => { if (playing && api.getSession()) api.getState(seq).catch(() => {}); }, 3000);
+
 function applyFx(ev) {
   if (ev.t === "shot") {
     const toSelf = ev.target === ev.actor;
@@ -434,12 +520,13 @@ async function reveal(ev) {
   if (scene) {
     safe(() => scene.reveal(ev.live, ev.blank));
     safe(() => scene.fx("load-shells", { live: ev.live, blank: ev.blank }));
+    setTimeout(() => { ui.hideReveal(); safe(() => scene.hideRack()); }, FAST ? 100 : 2000);
   }
   const total = (ev.live || 0) + (ev.blank || 0);
   for (let i = 0; i < total; i++) {
-    setTimeout(() => sound.play("shell_in"), 450 + i * 160);
+    setTimeout(() => sound.play("shell_in"), 2200 + i * (2200 / total));
   }
-  setTimeout(() => sound.play("pump"), 450 + total * 160 + 120);
+  setTimeout(() => sound.play("pump"), 4500);
 
   ui.subtitle("🔄 重新裝填……");
   await new Promise((r) => setTimeout(r, REVEAL_MS));
@@ -452,14 +539,65 @@ async function playEvents(events, finalState) {
   playing = true; skip = false;
   $("btn-skip").hidden = false;
   if ((events || []).length && finalState.phase !== "round_over" && finalState.phase !== "game_over") ui.hideResult();
+  const shelf = [0, 1].map((p) => (state ? [...state.players[p].items] : (events || []).some((e) => e.t === "round_start") ? [] : [...finalState.players[p].items]));
   if (!state) state = finalState;
+  let stolen = null;
   try {
-    for (const ev of events || []) {
+    const list = [...(events || [])];
+    // 之後的裝填：改成先發道具、再裝彈
+    for (let i = 0; i < list.length; i++) {
+      if (list[i].t !== "reload") continue;
+      let j = i + 1;
+      while (list[j] && list[j].t === "text") j++;
+      let k = j;
+      while (list[k] && list[k].t === "items") k++;
+      if (k > j) list.splice(i, 0, ...list.splice(j, k - j));
+    }
+    showShelf(shelf);
+    for (let i = 0; i < list.length; i++) {
+      const ev = list[i];
+      if (ev.t === "round_start") {
+        // 新的一局：發道具前就先把血量重置
+        shelf[0] = []; shelf[1] = [];
+        state = { ...state, round_no: ev.round_no,
+          players: state.players.map((pl, p) => ({ ...pl, hp: ev.hp[p], max_hp: ev.max_hp })) };
+        showShelf(shelf);
+        if (scene) safe(() => scene.setHp(ev.hp));
+      }
+      if (ev.t === "items") {
+        const grants = [ev];
+        while (list[i + 1] && list[i + 1].t === "items") grants.push(list[++i]);
+        await itemPhase(grants, shelf, finalState);
+        continue;
+      }
+      if (ev.t === "item") {
+        const p = ev.actor, borrowed = stolen && stolen.p === p && stolen.key === ev.item;
+        let at = -1;
+        if (borrowed) stolen = null;
+        else { at = shelf[p].indexOf(ev.item); if (at >= 0) shelf[p].splice(at, 1); }
+        showShelf(shelf);
+        applyFx(ev);
+        if (skip) { if (ev.stolen) { const x = shelf[1 - p].indexOf(ev.stolen); if (x >= 0) shelf[1 - p].splice(x, 1); stolen = { p, key: ev.stolen }; } continue; }
+        ui.subtitle(ev.priv ? "" : ev.text);
+        if (at >= 0 || borrowed) await useAnim(ev.item, p, p, at, ev);
+        if (ev.stolen) {
+          const from = shelf[1 - p].indexOf(ev.stolen);
+          if (from >= 0) { shelf[1 - p].splice(from, 1); showShelf(shelf); await flyItem(fxCtx(), ev.stolen, 1 - p, p, from); }
+          stolen = { p, key: ev.stolen };
+        }
+        render(ev.hp);
+        if (scene) safe(() => scene.setHp(ev.hp));
+        for (const [text, ms] of eventScript(ev)) { if (skip) break; ui.subtitle(text, ms); await wait(ms); }
+        continue;
+      }
       if (ev.t === "reload" && ev.live !== undefined) { render(ev.hp); await reveal(ev); }
       if (skip) continue;
-      render(ev.hp);
-      applyFx(ev);
-      if (scene) safe(() => scene.setHp(ev.hp));
+      if (ev.t === "shot") await playShot(ev);
+      else {
+        render(ev.hp);
+        applyFx(ev);
+        if (scene) safe(() => scene.setHp(ev.hp));
+      }
       for (const [text, ms] of eventScript(ev)) {
         if (skip) break;
         ui.subtitle(text, ms);

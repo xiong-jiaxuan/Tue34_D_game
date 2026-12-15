@@ -46,7 +46,17 @@ export function play(name) {
   const now = ac.currentTime;
 
   try {
-    if (name === "click") {
+    if (name === "heartbeat" || name === "ring") {
+      const ring = name === "ring";
+      (ring ? [0.15] : [0, 0.22, 0.65, 0.87]).forEach((at) => {
+        const o = ac.createOscillator(), g = ac.createGain(), t0 = ac.currentTime + at;
+        o.frequency.value = ring ? 3400 : 55;
+        g.gain.setValueAtTime(ring ? 0.05 : 0.5, t0);
+        g.gain.exponentialRampToValueAtTime(0.001, t0 + (ring ? 1.2 : 0.18));
+        o.connect(g); g.connect(ac.destination);
+        o.start(t0); o.stop(t0 + (ring ? 1.25 : 0.2));
+      });
+    } else if (name === "click") {
       // 清脆金屬按鈕聲
       const osc = ac.createOscillator();
       const gain = ac.createGain();

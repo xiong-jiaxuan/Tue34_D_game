@@ -179,9 +179,9 @@ function dealer() {
   for (const sx of [-1, 1]) {
     const sh = [sx * 0.68, 1.55, -0.05], el = [sx * 0.6, 1.06, 0.52], wr = [sx * 0.45, 0.8, 1.15];
     link(sh, el, 0.072, 0x0c0a08, { parent: D });
-    link(el, wr, 0.058, 0x0c0a08, { parent: D });
+    link(el, wr, 0.058, 0x0c0a08, { parent: D, n: `fore${sx}` }); // 拿槍時改由 scene.js 的活動前臂取代
     sph(0.074, el, 0x0c0a08, { parent: D });
-    sph(0.055, wr, 0x0e0b09, { parent: D });
+    sph(0.055, wr, 0x0e0b09, { parent: D, n: `wrist${sx}` });
   }
 
   group("head", [0, 1.78, 0.02], [0, 0, 0], D);
@@ -330,10 +330,12 @@ const MODEL = {
     return [
       { t: "cyl", s: [0.04, 0.04, 0.148], p: [0, 0.076, 0], c: 0x1b1b1b },
       { t: "cyl", s: [0.0414, 0.0414, 0.072], p: [0, 0.078, 0], c: 0x2f2d2a },
-      { t: "plane", s: [0.08, 0.052], p: [0, 0.08, 0.0418], c: 0xffffff, m: { tex: "beerlabel" } },
+      { t: "wrap", s: [0.0422, 0.052, 1.9], p: [0, 0.08, 0], c: 0xffffff, m: { tex: "beerlabel" } },
       { t: "cyl", s: [0.033, 0.04, 0.014], p: [0, 0.157, 0], c: 0x8e8c88 },
       { t: "torus", s: [0.032, 0.0025], p: [0, 0.164, 0], r: [Math.PI / 2, 0, 0], c: 0xbdbbb5 },
-      { t: "torus", s: [0.007, 0.0018], p: [0.004, 0.166, 0.005], r: [Math.PI / 2, 0, 0], c: 0xd8d6d0 },
+      { t: "cyl", n: "hole", s: [0.009, 0.009, 0.001], p: [0, 0.1645, 0.015], sc: [0.01, 1, 0.01], c: 0x050505 },
+      { t: "group", n: "tab", p: [0, 0.1665, 0] },
+      { t: "torus", s: [0.008, 0.0022], p: [0, 0, 0.011], r: [Math.PI / 2, 0, 0], c: 0xd8d6d0, parent: "tab" },
       { t: "cyl", s: [0.035, 0.04, 0.008], p: [0, 0.004, 0], c: 0x8e8c88 },
     ];
   },
@@ -348,8 +350,8 @@ const MODEL = {
     ];
     for (let i = 0; i < 3; i++) {
       const x = -0.02 + i * 0.02, up = (i % 2) * 0.008;
-      out.push({ t: "cyl", s: [0.0066, 0.0066, 0.03], p: [x, 0.138 + up, 0], c: 0xc9792b, parent: "rot" });
-      out.push({ t: "cyl", s: [0.0066, 0.0066, 0.036], p: [x, 0.171 + up, 0], c: 0xe8e2d2, parent: "rot" });
+      out.push({ t: "cyl", s: [0.0066, 0.0066, 0.03], p: [x, 0.138 + up, 0], c: 0xc9792b, parent: "rot", ...(i === 1 && { n: "cigF" }) });
+      out.push({ t: "cyl", s: [0.0066, 0.0066, 0.036], p: [x, 0.171 + up, 0], c: 0xe8e2d2, parent: "rot", ...(i === 1 && { n: "cigP" }) });
     }
     return out;
   },
@@ -416,7 +418,7 @@ const MODEL = {
       { t: "cyl", s: [0.009, 0.009, 0.056], p: [0, 0.02, -0.034], r: [0, 0, Math.PI / 2], c: 0x6a645c },
       { t: "group", n: "flap", p: [0, 0.02, -0.034], r: [-1.95, 0, 0] },
       { t: "box", s: [0.064, 0.012, 0.09], p: [0, 0, 0.045], c: 0x4a4640, parent: "flap" },
-      { t: "plane", s: [0.05, 0.062], p: [0, -0.0066, 0.047], r: [Math.PI / 2, 0, 0], c: 0x16201c, m: { e: 0x0a2230 }, parent: "flap" },
+      { t: "plane", s: [0.05, 0.062], p: [0, -0.0066, 0.047], r: [Math.PI / 2, 0, 0], c: 0x16201c, m: { e: 0x0a2230 }, parent: "flap", n: "screen" },
       { t: "box", s: [0.03, 0.003, 0.006], p: [0, -0.0066, 0.012], c: 0x16130f, parent: "flap" },
       { t: "cyl", s: [0.004, 0.004, 0.036], p: [0.022, 0, 0.107], r: [Math.PI / 2, 0, 0], c: 0x2a2622, parent: "flap" },
     ];

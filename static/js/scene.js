@@ -3,6 +3,7 @@
 //   ?cam=高度,距離,注視高度,注視z,視野   例如 ?cam=1.92,2.68,0.90,-0.78,50
 //   ?markers=0                            停用桌面上可點擊的「對手／你」瞄準標記
 //   ?items=cards                          桌面道具改用平放的卡牌圖（預設是立體實物模型）
+import { makeGripHand, AXIS } from "./hands.js";
 import { buildWorld, itemPrims, slot, cameraFor, itemScale, TY } from "./world.js";
 
 const THREE_URLS = [
@@ -231,6 +232,7 @@ function buildScene(THREE, renderer, canvas, handlers) {
       case "cone": return new THREE.ConeGeometry(s[0], s[1], 14);
       case "plane": return new THREE.PlaneGeometry(s[0], s[1]);
       case "torus": return new THREE.TorusGeometry(s[0], s[1], 14, 22);
+      case "wrap": return new THREE.CylinderGeometry(s[0], s[0], s[1], 24, 1, true, -s[2] / 2, s[2]);
       default: return null;
     }
   }
@@ -261,7 +263,7 @@ function buildScene(THREE, renderer, canvas, handlers) {
       if (p.p) obj.position.set(p.p[0], p.p[1], p.p[2]);
       if (p.r) obj.rotation.set(p.r[0], p.r[1], p.r[2]);
       if (p.sc) obj.scale.set(p.sc[0], p.sc[1], p.sc[2]);
-      if (p.n) { (local.named || named)[p.n] = obj; if (p.t === "group") (local.groups || groups)[p.n] = obj; }
+      if (p.n) { obj.name = p.n; (local.named || named)[p.n] = obj; if (p.t === "group") (local.groups || groups)[p.n] = obj; }
       const par = p.parent ? (local.groups || groups)[p.parent] : parentObj;
       (par || parentObj).add(obj);
     }
@@ -298,12 +300,83 @@ function buildScene(THREE, renderer, canvas, handlers) {
   const cuffObjs = [groups.cuffL, groups.cuffR, named.cuffChain].filter(Boolean);
   cuffObjs.forEach((o) => { o.visible = false; });
   const handBase = [handL, handR].map((h) => h.position.clone());
+  const handRot = [handL, handR].map((h) => h.rotation.clone());
+  // 握槍的手另外建模（手指有關節）；莊家原本的手在伸向槍時換成握槍手
+  const grip = (color, r) => [0, 1].map((k) => {
+    const g = new THREE.Group(), hand = makeGripHand(THREE, color, r);
+    if (k) hand.scale.x = -1;               // 右手＝左手鏡射
+    g.add(hand); g.visible = false; g.userData.hand = hand; scene.add(g); return g;
+  });
+  const theirGrip = grip(0xb9af92, 0.0115), myGrip = grip(0xa87a5c, 0.0135);
+  const mkArm = (color, r) => {
+    const m = new THREE.Mesh(new THREE.CylinderGeometry(r * 0.72, r, 1, 12), new THREE.MeshLambertMaterial({ color }));
+    m.visible = false; scene.add(m); return m;
+  };
+  const theirArms = [mkArm(0x0c0a08, 0.062), mkArm(0x0c0a08, 0.062)];
+  ["fore-1", "fore1", "wrist-1", "wrist1"].forEach((n) => { if (named[n]) named[n].visible = false; });
+  const myArms = [mkArm(0x2f2a24, 0.062), mkArm(0x2f2a24, 0.062)];
+  const reach = [0, 0];                       // 0=手在原位，1=已握住槍
+  const GRIP = [[0, -0.036, -0.43], [0, -0.03, 0.13]]; // 左手握護木、右手握槍托頸部（槍的座標）
+  const UP = new THREE.Vector3(0, 1, 0);
+  const gunQ = new THREE.Quaternion(), restQ = new THREE.Quaternion();
+  function stretch(arm, from, to) {
+    const d = to.clone().sub(from), len = d.length();
+    arm.visible = len > 0.03;
+    arm.position.copy(from).addScaledVector(d, 0.5);
+    arm.scale.set(1, len, 1);
+    arm.quaternion.setFromUnitVectors(UP, d.normalize());
+  }
+  // 從休息位置移到槍上；回傳手腕的世界座標
+  function place(g, k, from, restYaw, e, turn = 0) {
+    const target = gun.localToWorld(new THREE.Vector3(GRIP[k][0], GRIP[k][1] - AXIS / 0.92, GRIP[k][2]));
+    g.position.lerpVectors(from, target, e);
+    g.position.y += Math.sin(e * Math.PI) * 0.1;
+    // 手指方向：左手朝槍的右側、右手（鏡射）朝左側
+    restQ.setFromAxisAngle(UP, k ? -restYaw : restYaw);
+    g.quaternion.copy(restQ).slerp(gunQ, e);
+    if (turn) g.quaternion.multiply(restQ.setFromAxisAngle(UP, Math.PI * turn)); // 槍調頭時雙手換邊，手臂不交叉
+    g.userData.hand.userData.setGrip(Math.max(0, (e - 0.45) / 0.55));
+    g.updateMatrixWorld(true);
+    const w = g.userData.hand.userData.wrist;
+    return g.userData.hand.localToWorld(new THREE.Vector3(...w));
+  }
+  function updateHands(t) {
+    gun.updateMatrixWorld(true);
+    gun.getWorldQuaternion(gunQ);
+    const ease = reach.map((r) => r * r * (3 - 2 * r));
+    const flip = gun.localToWorld(new THREE.Vector3(-0.09, 0, -0.43)).x > gun.localToWorld(new THREE.Vector3(0.09, 0, 0.13)).x; // 依手腕所在側分配手臂
+    [handL, handR].forEach((h, i) => {
+      const k = flip ? 1 - i : i, busy = reach[1] > 0;
+      h.visible = !busy;
+      h.position.y = handBase[i].y + Math.sin(t * 1.4 + i) * 0.006;
+      h.position.z = handBase[i].z + Math.sin(t * 0.9 + i * 2) * 0.01;
+      theirGrip[k].visible = busy;
+      const wrist = busy ? place(theirGrip[k], k, handBase[i], -Math.PI / 2, ease[1])
+        : handBase[i].clone().add(new THREE.Vector3(0, 0.02, -0.12));
+      stretch(theirArms[i], new THREE.Vector3((i ? 1 : -1) * 0.6, 1.06, -1.53), wrist);
+      theirArms[i].visible = true;
+    });
+    const myWrists = myGrip.map((g, k) => {
+      g.visible = reach[0] > 0;
+      myArms[k].visible = g.visible;
+      return g.visible ? place(g, k, new THREE.Vector3((k ? 1 : -1) * 0.55, TY + 0.05, 1.75), Math.PI / 2, ease[0], selfPose) : null;
+    });
+    if (reach[0] > 0) {
+      myWrists.forEach((w, k) => {
+        const side = k ? 1 : -1; // 左手臂從左下、右手臂從右下伸入
+        stretch(myArms[k], new THREE.Vector3(side * 0.75, TY - 0.15, 2.35), w);
+      });
+    }
+  }
   let gunYawTarget = 1.2;
   let gunArmed = false;
+  let gunHolder = null;       // 目前把槍拿在面前的玩家（0=自己，1=對手）
 
   // 第三階段動畫狀態變數
   let gunRecoilZ = 0;         // 開槍後座力後退量
   let gunPitchKick = 0;       // 開槍槍口上揚角度
+  let gunHoldZ = 0, gunSideX = 0;
+  let selfPose = 0, gunBaseY = null;  // 朝自己開槍的斜持姿勢（0~1）
   let pumpAnim = 0;           // 護木上膛動畫計時器
   let headFlinch = 0;         // 莊家受擊後仰力道
   let headNod = 0;            // 莊家點頭嘲諷力道
@@ -365,8 +438,8 @@ function buildScene(THREE, renderer, canvas, handlers) {
     if (headHit) pickables.push(headHit);
 
     // 道具箱動態顯示：該方還有道具時顯示在白色長框中間塗白位置，全部拿完／用完後自動消失
-    if (crateMe) crateMe.visible = state.players[0].items.length > 0;
-    if (crateOpp) crateOpp.visible = state.players[1].items.length > 0;
+    if (crateMe) crateMe.visible = false;
+    if (crateOpp) crateOpp.visible = false;
 
     const place = (items, side, flags) => items.forEach((key, i) => {
       const s = slot(side, i), ok = flags[i];
@@ -529,7 +602,7 @@ function buildScene(THREE, renderer, canvas, handlers) {
     brass.position.y = -0.035;
     const body = new THREE.Mesh(
       new THREE.CylinderGeometry(0.021, 0.021, 0.08, 14),
-      new THREE.MeshLambertMaterial({ color: isLive ? 0xc8282d : 0x2a2623 })
+      new THREE.MeshLambertMaterial({ color: isLive === null ? 0x6b5a36 : isLive ? 0xc8282d : 0x2a2623 })
     );
     body.position.y = 0.02;
     grp.add(brass, body);
@@ -561,21 +634,20 @@ function buildScene(THREE, renderer, canvas, handlers) {
     const n = live + blank;
     const spacing = 0.088;
     for (let i = 0; i < n; i++) {
-      const isLive = i < live;
       const sx = rx + (i - (n - 1) / 2) * spacing;
-      const m = spawnShellMesh(isLive);
+      const m = spawnShellMesh(null); // 裝填時外觀一致，不暗示彈序
       m.position.set(sx, TY + 0.08, rz);
       m.visible = false;
       scene.add(m);
       flyingShells.push({
         mesh: m,
         start: new THREE.Vector3(sx, TY + 0.08, rz),
-        delay: 0.45 + i * 0.16,
+        delay: 2.0 + i * (2.2 / n),
         t: 0,
         dur: 0.34,
       });
     }
-    pumpAnim = 0.45 + n * 0.16 + 0.25;
+    pumpAnim = 4.9; // 最後 0.42 秒拉護木
   }
 
   function fx(kind, info = {}) {
@@ -610,6 +682,13 @@ function buildScene(THREE, renderer, canvas, handlers) {
     } else if (kind === "arm") {
       gunArmed = true;
       syncMarkerVisibility();
+    } else if (kind === "release") {          // 放下槍：手收回、槍回到桌面中央
+      gunHolder = null;
+      gunYawTarget = 1.2;
+      gunArmed = false;
+    } else if (kind === "grab") {
+      gunHolder = info.actor;
+      gunYawTarget = 1.2;
     } else if (kind === "aim") {
       gunArmed = true;
       syncMarkerVisibility();
@@ -688,18 +767,39 @@ function buildScene(THREE, renderer, canvas, handlers) {
     const dt = Math.min(0.05, (now - last) / 1000); last = now; t += dt;
 
     // 槍身旋轉、舉起、後座力回彈與上揚恢復
-    gun.rotation.y += (gunYawTarget - gun.rotation.y) * Math.min(1, dt * 9);
+    for (let p = 0; p < 2; p++) reach[p] = Math.max(0, Math.min(1, reach[p] + (gunHolder === p ? dt : -dt) * 2.2));
+    const held = gunHolder !== null && reach[gunHolder] >= 1 ? gunHolder : null;
+    const meSelf = held === 0 && gunYawTarget === Math.PI;
+    const oppSelf = held === 1 && gunYawTarget === 0;
+    selfPose += ((meSelf || oppSelf ? 1 : 0) - selfPose) * Math.min(1, dt * 6);
+    const yawGoal = meSelf ? 2.63 : oppSelf ? 0.45 : held === 0 && gunYawTarget === 0 ? 0.14 : gunYawTarget; // 斜向抵著右下巴
+    gun.rotation.order = "YXZ";
+    gun.rotation.y += (yawGoal - gun.rotation.y) * Math.min(1, dt * 9);
     gunPitchKick *= Math.pow(0.0008, dt);
-    gun.rotation.x = gunPitchKick;
+    gun.rotation.x = gunPitchKick + selfPose * (held === 0 ? 0.65 : 0.4);
 
     gunRecoilZ *= Math.pow(0.0015, dt);
     const fwdX = Math.sin(gun.rotation.y);
     const fwdZ = Math.cos(gun.rotation.y);
-    gun.position.x = fwdX * gunRecoilZ;
-    gun.position.z = fwdZ * gunRecoilZ;
+    // 拿到持槍者面前；朝自己開槍時往後收，避免槍口穿過鏡頭
+    const side = held === null ? 0 : held === 0 ? 1 : -1;
+    const atSelf = side && -fwdZ * side > 0.5;
+    const holdZ = side * (atSelf ? -0.1 : side > 0 ? 0.95 : 0.55);
+    gunHoldZ += (holdZ - gunHoldZ) * Math.min(1, dt * 4);
+    const mine = held === 0 && !meSelf;
+    gunSideX += ((mine ? 0.24 : 0) - gunSideX) * Math.min(1, dt * 6);
+    gun.position.x = gunSideX + fwdX * gunRecoilZ;
+    gun.position.z = gunHoldZ + fwdZ * gunRecoilZ;
 
-    const targetGunY = TY + (gunArmed ? 0.14 : 0.048) + gunPitchKick * 0.12;
-    gun.position.y += (targetGunY - gun.position.y) * Math.min(1, dt * 9);
+    const targetGunY = TY + (held !== null ? 0.3 : gunArmed ? 0.14 : 0.048) + gunPitchKick * 0.12;
+    gunBaseY = (gunBaseY ?? gun.position.y) + (targetGunY - (gunBaseY ?? gun.position.y)) * Math.min(1, dt * 9);
+    gun.position.y = gunBaseY;
+    // 自己：槍身從右下方斜伸向下巴；對手：槍口上斜
+    if (held === 0 && selfPose > 0.001) {
+      gun.position.x += (camPos.x + 0.4 - gun.position.x) * selfPose;
+      gun.position.y += (camPos.y - 0.86 - gun.position.y) * selfPose;
+      gun.position.z += (camPos.z - 1.65 - gun.position.z) * selfPose;
+    } else gun.position.y += selfPose * 0.12;
 
     // 護木上膛（Pump-action）前後滑動
     if (pump) {
@@ -753,10 +853,7 @@ function buildScene(THREE, renderer, canvas, handlers) {
     }
 
     muzzle.intensity = Math.max(0, muzzle.intensity - dt * 42);
-    [handL, handR].forEach((h, i) => {
-      h.position.y = handBase[i].y + Math.sin(t * 1.4 + i) * 0.006;
-      h.position.z = handBase[i].z + Math.sin(t * 0.9 + i * 2) * 0.01;
-    });
+    updateHands(t);
 
     // 莊家頭部呼吸擺動、受擊後仰與點頭嘲諷
     headFlinch *= Math.pow(0.01, dt);
@@ -769,7 +866,7 @@ function buildScene(THREE, renderer, canvas, handlers) {
     const breathX = fxOn ? Math.sin(t * 0.7) * 0.012 : 0;
     const breathY = fxOn ? Math.cos(t * 0.95) * 0.009 : 0;
     const zoomOffsetZ = camZoom * -0.45;
-    const zoomOffsetY = camZoom * -0.14;
+    const zoomOffsetY = camZoom * -0.14 + (held === 0 ? -0.07 : 0); // 自己持槍時鏡頭微降
     camera.position.set(
       camPos.x + breathX + (Math.random() - 0.5) * shake,
       camPos.y + breathY + zoomOffsetY + (Math.random() - 0.5) * shake,
@@ -793,11 +890,25 @@ function buildScene(THREE, renderer, canvas, handlers) {
 
   return {
     setFx(on) { fxOn = on; },
+    kit: {
+      THREE, scene, camera, canvas,
+      gunPoint: (x, y, z) => { gun.updateMatrixWorld(true); return gun.localToWorld(new THREE.Vector3(x, y, z)); },
+      home: (side) => (side === "me" ? crateMe : crateOpp)?.position || { x: 0, z: side === "me" ? 0.6 : -0.6 },
+      makeItem(key, side, i) {
+        const g = new THREE.Group(), sc = itemScale(itemStyle);
+        g.rotation.y = slot(side, i).ry; g.scale.set(sc, sc, sc);
+        build(itemPrims(key, itemStyle), g, { named: {}, groups: {} });
+        return g;
+      },
+    },
     reveal(live, blank) { rebuildRack(live, blank); rack.visible = true; },
     hideRack() { rack.visible = false; while (rack.children.length) rack.remove(rack.children[0]); },
     fx,
     setHp(hp) { if (lastState) drawBoard(lastState, hp); },
     update(state) {
+      // 輪到誰就由誰把槍拿到面前；演出中（dealing）保持原狀
+      if (state.phase === "await_human" || state.phase === "await_steal") gunHolder = state.current;
+      else if (state.phase !== "dealing") gunHolder = null;
       lastState = state;
       const sig = JSON.stringify([state.players.map((p) => p.items), state.can.items, state.can.steal, state.phase, state.current, state.round_no]);
       if (sig !== lastSig) { lastSig = sig; rebuildItems(state); }
