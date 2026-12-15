@@ -150,6 +150,28 @@ def api_action():
         return jsonify(res), (200 if result["ok"] else 400)
 
 
+@app.post("/api/box")
+def api_box():
+    """道具盒進度同步：回報自己已擺幾個，取得對手已擺幾個（不檢查狀態版本，雙方可同時擺）。"""
+    d = _body()
+    e, seat, bad = _auth(d)
+    if bad:
+        return bad
+    with e["lock"]:
+        room = e["room"]
+        eng = rooms.housekeeping(room, seat, clock)
+        key, n, now = d.get("key"), d.get("n"), clock()
+        ev = next((x for x in room["events"] if x["seq"] == key and x["ev"]["t"] == "items"), None)
+        if eng is None or ev is None or not isinstance(n, int):
+            return _err("道具盒資料無效。")
+        counts = e.setdefault("box", {}).setdefault(key, [0, 0])
+        counts[seat] = max(counts[seat], n)
+        # 拿道具期間順延限時；只在發道具後 35 秒內有效
+        if eng.s["deadline"] and now - ev["ts"] < 35:
+            eng.s["deadline"] = max(eng.s["deadline"], now + eng.s["time_limit"] + 8)
+        return jsonify({"ok": True, "opp": counts[1 - seat]})
+
+
 @app.post("/api/ack")
 def api_ack():
     """玩家的畫面已演完本局並顯示「下一局」提示：回報後端（冪等；過期的局號會被忽略）。"""
