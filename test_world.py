@@ -7,7 +7,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "tools"))
 import preview  # noqa: E402
 
-KNOWN = {"group", "box", "sphere", "cyl", "cone", "plane", "torus"}
+KNOWN = {"group", "box", "sphere", "cyl", "cone", "plane", "torus", "wrap"}
 DATA = preview.load_world(16 / 9)
 W = DATA["world"]
 
