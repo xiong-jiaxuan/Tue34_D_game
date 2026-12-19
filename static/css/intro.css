@@ -1,0 +1,63 @@
+body[data-screen="boot"] #sign,body[data-screen="rules"] #sign,body[data-screen="intro"] #sign{visibility:hidden}
+#prelude{position:fixed;inset:0;z-index:35;display:flex;align-items:center;justify-content:center;background:#050404;color:#d8cfbb;font-family:"Noto Serif TC","Songti TC",PMingLiU,serif;transition:opacity .6s}
+#prelude[hidden]{display:none}
+#prelude.leaving{opacity:0}
+#prelude::after{content:"";position:absolute;inset:0;pointer-events:none;background:radial-gradient(ellipse at center,transparent 40%,#000 100%),url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence baseFrequency='.9'/%3E%3C/filter%3E%3Crect width='160' height='160' filter='url(%23n)' opacity='.13'/%3E%3C/svg%3E")}
+#prelude.rules{background:radial-gradient(circle at 50% 12%,#3a342a,#050404 65%);animation:candle 3.2s ease-in-out infinite alternate}
+.contract{position:relative;z-index:1;display:flex;flex-direction:column;width:min(560px,92vw);max-height:92dvh;padding:24px;background:#d8cfbb;color:#1c1712;border:1px solid #1c1712;outline:6px double #5b4a33;box-shadow:0 0 60px #000}
+.contract::before{content:"";position:absolute;right:-14px;top:-18px;width:70px;height:62px;border-radius:44% 56% 62% 38%;background:#6e0f13;opacity:.85;box-shadow:-30px 22px 0 -27px #6e0f13,8px 50px 0 -29px #6e0f13}
+.contract h1{margin:0;text-align:center;font:700 clamp(1.35rem,6vw,2.3rem)/1.15 "Palatino Linotype",Palatino,Georgia,serif;letter-spacing:.04em}
+.contract h1 small{display:block;font-size:.7em;letter-spacing:.5em;text-indent:.5em;color:#6e0f13}
+.quote{text-align:center;margin:10px 0 14px}
+.contract nav{display:flex;border-bottom:2px solid #1c1712}
+.contract nav button{flex:1;padding:8px;background:none;border:0;font:inherit;color:inherit;cursor:pointer}
+.contract nav button[aria-pressed="true"]{background:#1c1712;color:#d8cfbb}
+.contract .body{overflow:auto;min-height:0;height:270px;line-height:1.75}
+.contract dt{font-weight:700;margin-top:8px}
+.contract dd{margin:0 0 0 1em}
+.contract em{font-style:normal;color:#8a1218}
+.contract .go{margin-top:14px;padding:13px;background:#6e0f13;color:#f1e9d6;border:2px solid #1c1712;font-family:inherit;font-size:1.1rem;font-weight:700;cursor:pointer}
+.contract button:focus-visible,.lobby-tools button:focus-visible,.skip:focus-visible{outline:2px solid #e0444a;outline-offset:2px}
+#prelude svg{position:absolute;inset:0;width:100%;height:100%}
+.s1{animation:out .7s 2.3s forwards}
+.door{transition:none;animation:openL 1.3s .15s ease-in forwards;transform-origin:270px 0}
+.door.r{animation-name:openR;transform-origin:530px 0}
+.walker{transform-origin:400px 330px;animation:walk 2.6s .5s both ease-out}
+.bob{animation:bob .6s ease-in-out infinite alternate}
+.leg{transform-origin:400px 300px;animation:step .6s ease-in-out infinite alternate}
+.leg.b{animation-direction:alternate-reverse}
+.s2{opacity:0;animation:in 1.1s 2.6s forwards,out .9s 4.5s forwards}
+.push{transform-origin:400px 290px;animation:push 3s 2.6s both ease-out}
+.flicker{animation:candle .9s ease-in-out infinite alternate}
+.eyes{opacity:0;animation:in .4s 3.9s forwards}
+.title{position:relative;z-index:1;text-align:center;padding:0 16px;opacity:0;animation:in 1s 4.8s forwards}
+.title h2{margin:0;font:700 clamp(1.6rem,7vw,3.6rem) "Palatino Linotype",Palatino,Georgia,serif;letter-spacing:.06em;text-shadow:3px 3px 0 #6e0f13}
+.title .sub{font-size:clamp(1.3rem,5vw,2.2rem);letter-spacing:.6em;text-indent:.6em;margin:8px 0 22px}
+.skip,.lobby-tools button{background:#0b0908cc;color:#b9b09c;border:1px solid #6d665a;padding:8px 12px;font-family:inherit;font-size:13px;cursor:pointer}
+.skip{position:absolute;z-index:2;right:16px;bottom:calc(16px + env(safe-area-inset-bottom,0px))}
+.lobby-tools{position:fixed;left:10px;bottom:calc(10px + env(safe-area-inset-bottom,0px));display:flex;gap:6px}
+@keyframes candle{from{filter:brightness(1)}40%{filter:brightness(.86)}to{filter:brightness(1.08)}}
+@keyframes openL{to{transform:scaleX(.18)}}
+@keyframes openR{to{transform:scaleX(.18)}}
+@keyframes walk{from{transform:translateY(45px) scale(1.35);opacity:0}15%{opacity:1}to{transform:translateY(-35px) scale(.72)}}
+@keyframes bob{to{transform:translateY(5px)}}
+@keyframes step{from{transform:rotate(-7deg)}to{transform:rotate(7deg)}}
+@keyframes push{from{transform:scale(.88)}to{transform:scale(1.1)}}
+@keyframes in{to{opacity:1}}
+@keyframes out{to{opacity:0}}
+
+/* ---- 3D 開場：畫面透明，直接露出 3D 場景；保留暗角與顆粒，上下加電影黑邊 ---- */
+#prelude.cine{background:transparent;align-items:flex-end;padding-bottom:11vh;animation:none}
+#prelude.cine .fade{position:absolute;inset:0;background:#000;opacity:1;transition:opacity 1.3s ease}
+#prelude.cine .fade.out{opacity:0}
+#prelude.cine .bars{position:absolute;inset:0;pointer-events:none;z-index:1}
+#prelude.cine .bars i{position:absolute;left:0;right:0;height:11vh;background:#000;animation:bar-in 1.4s ease-out both}
+#prelude.cine .bars i:first-child{top:0}
+#prelude.cine .bars i:last-child{bottom:0}
+#prelude.cine .title{animation:none;opacity:0;transition:opacity 1.4s ease;text-shadow:0 2px 18px #000}
+#prelude.cine .title.show{opacity:1}
+#prelude.cine.leaving .bars i{animation:none}
+@keyframes bar-in{from{transform:scaleY(0)}to{transform:scaleY(1)}}
+#prelude.cine .bars i:first-child{transform-origin:top}
+#prelude.cine .bars i:last-child{transform-origin:bottom}
+@media (prefers-reduced-motion:reduce){#prelude.cine .bars i{animation:none}}
