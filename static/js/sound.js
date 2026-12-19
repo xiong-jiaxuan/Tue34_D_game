@@ -249,6 +249,50 @@ export function play(name) {
         osc.start(now + i * 0.14);
         osc.stop(now + i * 0.14 + 0.58);
       });
+    } else if (name === "door") {
+      // 開場：沉重鐵門的吱嘎聲（低頻鋸齒波滑音＋低通濾波＋門軸摩擦噪音）
+      const osc = ac.createOscillator(), lp = ac.createBiquadFilter(), gain = ac.createGain();
+      osc.type = "sawtooth";
+      osc.frequency.setValueAtTime(62, now);
+      osc.frequency.linearRampToValueAtTime(118, now + 0.7);
+      osc.frequency.linearRampToValueAtTime(54, now + 1.7);
+      lp.type = "lowpass"; lp.frequency.value = 380; lp.Q.value = 6;
+      gain.gain.setValueAtTime(0.0001, now);
+      gain.gain.linearRampToValueAtTime(0.13, now + 0.25);
+      gain.gain.linearRampToValueAtTime(0.09, now + 1.2);
+      gain.gain.exponentialRampToValueAtTime(0.0005, now + 1.85);
+      osc.connect(lp).connect(gain).connect(ac.destination);
+      osc.start(now); osc.stop(now + 1.9);
+      const src = ac.createBufferSource(); src.buffer = noiseBuffer(ac, 1.8);
+      const bp = ac.createBiquadFilter(); bp.type = "bandpass"; bp.frequency.value = 900; bp.Q.value = 5;
+      const g2 = ac.createGain();
+      g2.gain.setValueAtTime(0.0001, now); g2.gain.linearRampToValueAtTime(0.05, now + 0.5);
+      g2.gain.exponentialRampToValueAtTime(0.0005, now + 1.8);
+      src.connect(bp).connect(g2).connect(ac.destination); src.start(now);
+    } else if (name === "step") {
+      // 開場：沉悶的腳步聲
+      const osc = ac.createOscillator(), gain = ac.createGain();
+      osc.type = "sine";
+      osc.frequency.setValueAtTime(95, now);
+      osc.frequency.exponentialRampToValueAtTime(42, now + 0.14);
+      gain.gain.setValueAtTime(0.32, now);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.16);
+      osc.connect(gain).connect(ac.destination); osc.start(now); osc.stop(now + 0.18);
+      const src = ac.createBufferSource(); src.buffer = noiseBuffer(ac, 0.06);
+      const lp = ac.createBiquadFilter(); lp.type = "lowpass"; lp.frequency.value = 600;
+      const g2 = ac.createGain();
+      g2.gain.setValueAtTime(0.12, now); g2.gain.exponentialRampToValueAtTime(0.001, now + 0.06);
+      src.connect(lp).connect(g2).connect(ac.destination); src.start(now);
+    } else if (name === "bulb") {
+      // 開場：燈泡接觸不良的電流嗡鳴
+      const osc = ac.createOscillator(), gain = ac.createGain();
+      osc.type = "square"; osc.frequency.value = 100;
+      gain.gain.setValueAtTime(0.0001, now);
+      [0, 0.07, 0.15, 0.2].forEach((at, i) => {
+        gain.gain.setValueAtTime(i % 2 ? 0.0001 : 0.07, now + at);
+      });
+      gain.gain.exponentialRampToValueAtTime(0.0005, now + 0.32);
+      osc.connect(gain).connect(ac.destination); osc.start(now); osc.stop(now + 0.34);
     }
   } catch {
     // 忽略瀏覽器音訊限制錯誤

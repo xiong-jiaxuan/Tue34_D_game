@@ -2,6 +2,14 @@ import { makeGripHand, AXIS } from "./hands.js";
 // 9 種道具各自的使用動畫。ctx = { kit, slot, TY, skipped(), fast, sound, overlay(html, ms) }
 // 放大鏡／手機的結果只在 overlay 顯示給使用者本人；對手的畫面動作完全相同、不含任何資訊。
 export async function playItemFx(ctx, key, owner, user, index, ev = {}, extra = {}) {
+  const cam = (i) => { try { if (ctx.scene && ctx.scene.fx) ctx.scene.fx("cam", i); } catch { /* 沒有場景也照常 */ } };
+  // 對著槍使用的道具貼近槍身特寫；其餘道具看向使用者面前的展示位置
+  if (!ctx.fast) cam({ shot: key === "saw" || key === "inverter" || key === "magnifier" ? "gunItem" : "item", user, key });
+  try { await playItemFxInner(ctx, key, owner, user, index, ev, extra); }
+  finally { if (!ctx.fast) cam({ shot: "home" }); }
+}
+
+async function playItemFxInner(ctx, key, owner, user, index, ev = {}, extra = {}) {
   const { kit, slot, TY } = ctx, { THREE, scene } = kit;
   const V = (x, y, z) => new THREE.Vector3(x, y, z);
   const zu = user === 0 ? 1 : -1;                    // 朝向使用者的方向
@@ -24,6 +32,22 @@ export async function playItemFx(ctx, key, owner, user, index, ev = {}, extra = 
   const ball = (r, c, op) => new THREE.Mesh(new THREE.SphereGeometry(r, 8, 6), basic(c, op));
   const gp = (x, y, z) => kit.gunPoint(x, y, z);
   const rnd = (a) => (Math.random() - 0.5) * a;
+  const sfx = (k, i) => { try { if (ctx.scene && ctx.scene.fx) ctx.scene.fx(k, i); } catch { /* 沒有場景也照常 */ } };
+  // 擴散的光環（衝擊波／上鎖／電流）：平躺的細圓環放大並淡出
+  const ring = (pos, color, r1 = 0.5, ms = 600, op = 0.8) => {
+    const o = new THREE.Mesh(new THREE.TorusGeometry(0.1, 0.006, 6, 28), basic(color, op));
+    o.rotation.x = Math.PI / 2; o.position.copy(pos);
+    bit(ms, o, (k) => { o.scale.setScalar(1 + r1 * 10 * E(k)); o.material.opacity = op * (1 - k); });
+  };
+  // 一把往上飄散的光點
+  const sparks = (pos, n, color, up = 0.006) => {
+    for (let i = 0; i < n; i++) {
+      const s = ball(0.006 + Math.random() * 0.006, color, 0.9);
+      s.position.copy(pos).add(V(rnd(0.12), rnd(0.04), rnd(0.12)));
+      const vy = up * (0.6 + Math.random()), vx = rnd(0.004), vz = rnd(0.004);
+      bit(900 + Math.random() * 500, s, (k) => { s.position.x += vx; s.position.y += vy; s.position.z += vz; s.material.opacity = 0.9 * (1 - k); });
+    }
+  };
 
   const side = owner === 0 ? "me" : "dealer";
   const m = kit.makeItem(key, side, Math.max(0, index));
@@ -42,6 +66,7 @@ export async function playItemFx(ctx, key, owner, user, index, ev = {}, extra = 
       await run(2300, (u) => {                          // 左右掃視槍膛
         place(V(P.x + Math.sin(u * Math.PI * 2) * 0.2, P.y + 0.05, P.z), 2.1);
         m.rotation.set(-0.5, ry, Math.sin(u * Math.PI * 2) * 0.35);
+        if (u > 0.42 && !acts._scan) { acts._scan = 1; ring(gp(0, 0.04, -0.15), 0xd8e8ff, 0.5, 700, 0.7); sfx("pulse", { amt: -3 }); }
         if (u > 0.45 && !acts._lens && mine && ev.priv) {
           acts._lens = 1;
           ctx.overlay(`<div style="width:190px;height:190px;border-radius:50%;border:8px solid #a98;display:flex;align-items:center;justify-content:center;background:${ev.priv.shell === "live" ? "radial-gradient(#e0444a,#5a0d10)" : "radial-gradient(#555,#151515)"};color:#fff;font:bold 1.6rem serif;text-shadow:0 0 6px #000">${ev.priv.shell === "live" ? "實彈" : "空包彈"}</div>`, 1500);
@@ -54,6 +79,14 @@ export async function playItemFx(ctx, key, owner, user, index, ev = {}, extra = 
       const foam = (up) => { const f = ball(0.01 + Math.random() * 0.012, 0xf6f1e0, 0.9); f.position.copy(top()).add(V(rnd(0.025), 0, rnd(0.025)));
         const vx = rnd(0.008), vz = rnd(0.008), vy = up * (0.006 + Math.random() * 0.006);
         bit(700, f, (k) => { f.position.x += vx; f.position.z += vz; f.position.y += vy - k * 0.014; f.material.opacity = 0.9 * (1 - k); }); };
+      const crush = async () => {                              // 喝完：空罐被捏扁、拋到桌邊
+        const s1 = m.scale.x, p1 = m.position.clone(), rx = m.rotation.x, rz = m.rotation.z, ry1 = m.rotation.y;
+        ctx.sound("click"); sfx("shake", { amt: 0.04 });
+        await run(520, (u) => { const e = E(u);
+          m.scale.set(s1 * (1 - 0.2 * e), s1 * (1 - 0.55 * e), s1 * (1 - 0.2 * e));
+          m.position.set(p1.x + 0.6 * e, p1.y + Math.sin(e * Math.PI) * 0.3 - 0.25 * e, p1.z - 0.2 * zu * e);
+          m.rotation.set(rx + e * 5, ry1, rz + e * 3); });
+      };
       await run(3400, (u) => {
         const a = E(Math.min(1, u / 0.15)), drink = E(Math.max(0, Math.min(1, (u - 0.5) / 0.15)));
         const open = E(Math.max(0, Math.min(1, (u - 0.2) / 0.12)));
@@ -70,6 +103,7 @@ export async function playItemFx(ctx, key, owner, user, index, ev = {}, extra = 
           c.rotation.z = Math.PI / 2; bit(1500, c, (k) => { c.position.lerpVectors(from, to, Math.min(1, k * 1.6)); c.position.y += Math.sin(Math.min(1, k * 1.6) * Math.PI) * 0.25; c.rotation.y = k * 9; c.rotation.x = k * 6; });
         }
       });
+      await crush();
     },
     async cigarette() {
       const from = m.position.clone(), s0 = m.scale.x;
@@ -104,12 +138,14 @@ export async function playItemFx(ctx, key, owner, user, index, ev = {}, extra = 
         if (u > 0.6 && Math.random() < 0.6) smoke(mouth, 0.024, -0.004 * zu);             // 從嘴巴吐煙
       });
       scene.remove(cig); live.delete(cig); m.visible = false;
+      sfx("heal", { actor: user, ok: true });                                           // 吸完菸：回血光點往上飄
     },
     async handcuffs() {
       await run(500, (u) => { place(P, 1.9); m.rotation.y = ry + u * 3; });
       const to = V(0.45 * (user === 0 ? 1 : -1), TY + 0.05, -0.95 * zu), from = P.clone();
       await run(1100, (u) => { const e = E(u); m.position.lerpVectors(from, to, e); m.position.y += Math.sin(e * Math.PI) * 0.35; m.rotation.y = ry + e * 12; m.scale.setScalar(sc * (1.7 - 0.5 * e)); });
       ctx.sound("cuffs");
+      ring(to, 0xd8d0b8, 0.35, 700); sparks(to, 14, 0xffe08a, 0.004); sfx("shake", { amt: 0.05 });   // 上鎖的衝擊
     },
     async saw() {
       const dir = gp(0, 0.02, -1.0).sub(gp(0, 0.02, -0.7)).normalize();
@@ -120,6 +156,7 @@ export async function playItemFx(ctx, key, owner, user, index, ev = {}, extra = 
           s.position.copy(gp(0, 0.02, -0.98)); const vx = rnd(0.012), vy = Math.random() * 0.012, vz = rnd(0.012);
           bit(600, s, (k) => { s.position.x += vx; s.position.y += vy - k * 0.01; s.position.z += vz; }); }
       });
+      ring(gp(0, 0.03, -0.9), 0xffc040, 0.4, 600); sfx("pulse", { amt: -3 }); sfx("shake", { amt: 0.05 });   // 槍管鋸斷
     },
     async inverter() {
       const light = add(new THREE.PointLight(0x58a8ff, 0, 1.4));
@@ -127,6 +164,8 @@ export async function playItemFx(ctx, key, owner, user, index, ev = {}, extra = 
       await run(2200, (u) => {
         const c = gp(0, 0.28, -0.25); place(c, 1.6); m.rotation.set(0, ry, u * Math.PI * 4);
         light.position.copy(gp(0, 0.1, -0.3)); light.intensity = u > 0.25 && u < 0.8 ? 2 + Math.random() * 3 : 0;
+        if (u > 0.25 && !acts._i1) { acts._i1 = 1; ring(gp(0, 0.05, -0.3), 0x9fd0ff, 0.9, 900); sfx("shake", { amt: 0.06 }); sfx("pulse", { amt: -3 }); }
+        if (u > 0.8 && !acts._i2) { acts._i2 = 1; ring(gp(0, 0.05, -0.3), 0xcfe6ff, 1.2, 800, 0.6); sfx("pulse", { amt: -2 }); }
         arcs.forEach((a) => { a.visible = u > 0.25 && u < 0.8 && Math.random() < 0.7;
           const p = gp(rnd(0.12), 0.05 + rnd(0.04), -0.1 - Math.random() * 0.6), q = p.clone().add(V(rnd(0.2), rnd(0.2), rnd(0.2)));
           a.position.copy(p).add(q).multiplyScalar(0.5); a.scale.set(1, p.distanceTo(q), 1); a.quaternion.setFromUnitVectors(V(0, 1, 0), q.clone().sub(p).normalize()); });
@@ -146,6 +185,7 @@ export async function playItemFx(ctx, key, owner, user, index, ev = {}, extra = 
       await run(800, (u) => { const e = E(u); m.position.lerpVectors(from, look, e); m.scale.setScalar(s0 + (k - s0) * e); m.rotation.set(1.2 * e, face * e, 0); });
       await run(500, (u) => { if (flap) flap.rotation.x = -2.75 * E(u); });              // 掀蓋
       if (screen) screen.material.emissive.setHex(0x2f8f66);
+      ring(m.position, 0x7dffb0, 0.15, 500, 0.5);
       const light = add(new THREE.PointLight(0x7dffb0, 0.7, 0.8));
       await run(900, (u) => { m.position.copy(look); m.position.y -= Math.abs(Math.sin(u * Math.PI * 4)) * 0.012; light.position.copy(m.position); });   // 按鍵撥號
       const ear = user === 0 ? V(0.5, TY + 0.7, 1.15) : V(0.42, 1.65, -1.6);
@@ -171,7 +211,9 @@ export async function playItemFx(ctx, key, owner, user, index, ev = {}, extra = 
       const body = user === 0 ? V(0.5, TY + 0.2, 1.7) : V(-0.5, 1.0, -1.5), from = P.clone();
       await run(500, (u) => { place(P, 1.9); m.rotation.set(0.6 * zu * E(u), ry, 0); });
       await run(900, (u) => { const e = u < 0.7 ? E(u / 0.7) : 1 - 0.25 * (u - 0.7) / 0.3; m.position.lerpVectors(from, body, Math.min(1, e)); glow.position.copy(m.position); glow.intensity = u > 0.7 ? 3 * (1 - u) / 0.3 : 0; });
+      ring(body, 0xff4466, 0.9, 800); sfx("pulse", { amt: -4 }); sfx("shake", { amt: 0.04 });   // 針頭刺入：心臟猛然一跳
       await run(400, (u) => { m.position.y += 0.002; });
+      ring(body, 0xff4466, 1.3, 900, 0.6); sfx("pulse", { amt: -2 });
       scene.remove(glow);
     },
   };

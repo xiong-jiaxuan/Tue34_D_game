@@ -273,6 +273,7 @@ function buildScene(THREE, renderer, canvas, handlers) {
 
   // ---------------- 燈光
   const spotLights = [];
+  const lightReg = [];                       // 記下每盞燈的原始亮度，開場時用來做「燈光閃爍亮起」
   for (const L of world.lights) {
     let l;
     if (L.k === "ambient") l = new THREE.AmbientLight(L.c, L.i);
@@ -283,9 +284,47 @@ function buildScene(THREE, renderer, canvas, handlers) {
       scene.add(l.target); spotLights.push(l);
     }
     scene.add(l);
+    lightReg.push({ l, base: l.intensity });
   }
   const muzzle = new THREE.PointLight(0xffb85a, 0, 7, 2);
   scene.add(muzzle);
+  // 燈的數量固定不變（避免執行中重新編譯著色器造成卡頓）：裝彈口閃光、開場門外的光都是常駐、亮度為 0 的燈
+  const portLight = new THREE.PointLight(0xffd27a, 0, 1.3, 2);
+  scene.add(portLight);
+  const doorLight = new THREE.PointLight(0xb7c7c2, 0, 8, 2);
+  doorLight.position.set(0, 2.3, 6.6);
+  scene.add(doorLight);
+
+  // ---------------- 開場用的鐵門與走廊（只在開場運鏡時顯示）
+  const DOOR_Z = 4.3;
+  const introRig = new THREE.Group();
+  introRig.visible = false;
+  scene.add(introRig);
+  const rigBox = (w, h, d, x, y, z, color, parent = introRig) => {
+    const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), new THREE.MeshLambertMaterial({ color }));
+    m.position.set(x, y, z); parent.add(m); return m;
+  };
+  rigBox(3.1, 4.4, 0.3, -2.25, 2.2, DOOR_Z, 0x241f1b);                 // 門兩側的牆
+  rigBox(3.1, 4.4, 0.3, 2.25, 2.2, DOOR_Z, 0x241f1b);
+  rigBox(1.4, 2.0, 0.3, 0, 3.4, DOOR_Z, 0x241f1b);                     // 門楣
+  rigBox(0.12, 2.4, 0.36, -0.73, 1.2, DOOR_Z, 0x3a342d);               // 門框
+  rigBox(0.12, 2.4, 0.36, 0.73, 1.2, DOOR_Z, 0x3a342d);
+  rigBox(1.5, 0.1, 0.36, 0, 2.43, DOOR_Z, 0x3a342d);
+  rigBox(0.22, 4.4, 5.2, -1.55, 2.2, DOOR_Z + 2.7, 0x1b1714);           // 門外走廊兩側牆
+  rigBox(0.22, 4.4, 5.2, 1.55, 2.2, DOOR_Z + 2.7, 0x1b1714);
+  const corridorFloor = new THREE.Mesh(new THREE.PlaneGeometry(3.2, 6), new THREE.MeshLambertMaterial({ color: 0xffffff, map: texture("concrete", [2, 3]) }));
+  corridorFloor.rotation.x = -Math.PI / 2; corridorFloor.position.set(0, 0.002, DOOR_Z + 3.2); introRig.add(corridorFloor);
+  const mkLeaf = (side) => {                                           // side=-1 左扇、+1 右扇；轉軸在門框邊
+    const pivot = new THREE.Group();
+    pivot.position.set(side * 0.7, 0, DOOR_Z);
+    rigBox(0.69, 2.4, 0.08, -side * 0.345, 1.2, 0, 0x1a1816, pivot);
+    for (const y of [0.55, 1.2, 1.85]) rigBox(0.64, 0.07, 0.03, -side * 0.345, y, 0.055, 0x4a433a, pivot);
+    for (let i = 0; i < 5; i++) rigBox(0.03, 0.03, 0.03, -side * (0.08 + i * 0.13), 0.95 + (i % 2) * 0.5, 0.06, 0x5a5246, pivot);
+    rigBox(0.04, 0.34, 0.05, -side * 0.06, 1.15, 0.07, 0x6d665a, pivot); // 門把
+    introRig.add(pivot);
+    return pivot;
+  };
+  const leafL = mkLeaf(-1), leafR = mkLeaf(1);
 
   const dealerHead = named.head, headMesh = named.headMesh, headHit = named.headHit;
   const handL = named.handL, handR = named.handR, gun = named.gun, barrel = named.barrel, pump = named.pump;
@@ -380,7 +419,18 @@ function buildScene(THREE, renderer, canvas, handlers) {
   let pumpAnim = 0;           // 護木上膛動畫計時器
   let headFlinch = 0;         // 莊家受擊後仰力道
   let headNod = 0;            // 莊家點頭嘲諷力道
-  let camZoom = 0;            // 鏡頭拉近特寫程度（0~1）
+  // 鏡頭導演：不同事件切換「鏡位」，鏡頭平滑推移（取代舊版瞬間跳動的 camZoom）
+  let shotName = "home", shotArg = null, camInit = false;
+  let baseFov = world.camera.fov;
+  let fovKick = 0;            // 擊發／爆發瞬間的視野衝擊（負值＝鏡頭猛然前推）
+  let loadT = 0, loadPose = 0, loadKick = 0, portPulse = 0, pumpDelay = 0;  // 裝彈演出的狀態
+  const rackShells = [];      // 彈藥托盤上的每一發子彈（裝彈時逐發取走）
+  const PUMP_DUR = 0.7;
+  let introKeysCache = null;
+  const X_AXIS = new THREE.Vector3(1, 0, 0);
+  const qFrom = new THREE.Quaternion(), qTo = new THREE.Quaternion();
+  const qRotX = new THREE.Quaternion().setFromAxisAngle(X_AXIS, -Math.PI / 2);
+  const intro = { active: false, t: 0, dur: 9.9, resolve: null, promise: null, bow: 0, turn: 0, cues: [], onCue: null };
   const ejectedShells = [];   // 拋出的空彈殼物理陣列
   const flyingShells = [];    // 裝彈時飛入槍膛的子彈動畫陣列
 
@@ -477,6 +527,7 @@ function buildScene(THREE, renderer, canvas, handlers) {
     const rx = world.zones.rack[0], rz = world.zones.rack[1];
     const spacing = 0.088;
     const trayW = Math.max(0.28, n * spacing + 0.08);
+    rackShells.length = 0;
 
     const tray = new THREE.Mesh(
       new THREE.BoxGeometry(trayW, 0.018, 0.16),
@@ -516,6 +567,7 @@ function buildScene(THREE, renderer, canvas, handlers) {
       shellGrp.position.set(sx, TY + 0.018, rz);
       shellGrp.rotation.x = 0.24;
       rack.add(shellGrp);
+      rackShells[i] = shellGrp;
 
       // 黃銅金屬底座
       const brass = new THREE.Mesh(
@@ -584,13 +636,14 @@ function buildScene(THREE, renderer, canvas, handlers) {
   // ---------------- 特效與 3D 動畫演出
   let shake = 0, fxOn = true;
   const parts = [];
-  function burst(pos) {
-    const n = 60, geo = new THREE.BufferGeometry();
+  function burst(pos, o = {}) {
+    const n = o.n || 60, geo = new THREE.BufferGeometry();
     const arr = new Float32Array(n * 3), vel = [];
-    for (let i = 0; i < n; i++) { arr.set([pos.x, pos.y, pos.z], i * 3); vel.push(new THREE.Vector3((Math.random() - 0.5) * 2.2, Math.random() * 1.8, (Math.random() - 0.2) * 2.2)); }
+    const spread = o.spread || 2.2, up = o.up === undefined ? 1.8 : o.up;
+    for (let i = 0; i < n; i++) { arr.set([pos.x, pos.y, pos.z], i * 3); vel.push(new THREE.Vector3((Math.random() - 0.5) * spread, Math.random() * up, (o.flat ? (Math.random() - 0.5) : (Math.random() - 0.2)) * spread)); }
     geo.setAttribute("position", new THREE.BufferAttribute(arr, 3));
-    const pts = new THREE.Points(geo, new THREE.PointsMaterial({ color: 0xff4a6a, size: 0.05, transparent: true }));
-    scene.add(pts); parts.push({ pts, vel, t: 0 });
+    const pts = new THREE.Points(geo, new THREE.PointsMaterial({ color: o.color || 0xff4a6a, size: o.size || 0.05, transparent: true }));
+    scene.add(pts); parts.push({ pts, vel, t: 0, g: o.g === undefined ? 4 : o.g, life: o.life || 0.9 });
   }
 
   function spawnShellMesh(isLive) {
@@ -629,32 +682,38 @@ function buildScene(THREE, renderer, canvas, handlers) {
     });
   }
 
+  // 裝彈演出時間軸（與 main.js 的音效對齊）：第 i 發在 2.2 + i×(2.2/n) 秒「塞入」→ 4.48 秒拉護木
+  // 子彈取走的順序是隨機的（托盤上本來就是實彈在前、空包在後，隨機取走才不會暗示真正的彈序）
   function loadShellsAnim(live, blank) {
     const rx = world.zones.rack[0], rz = world.zones.rack[1];
     const n = live + blank;
     const spacing = 0.088;
-    for (let i = 0; i < n; i++) {
-      const sx = rx + (i - (n - 1) / 2) * spacing;
-      const m = spawnShellMesh(null); // 裝填時外觀一致，不暗示彈序
-      m.position.set(sx, TY + 0.08, rz);
+    const order = Array.from({ length: n }, (_, i) => i);
+    for (let i = n - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [order[i], order[j]] = [order[j], order[i]]; }
+    const dur = 0.34;
+    order.forEach((idx, k) => {
+      const sx = rx + (idx - (n - 1) / 2) * spacing;
+      const m = spawnShellMesh(idx < live);       // 顏色與托盤上被取走的那一發相同，飛起時不會「變色」
       m.visible = false;
       scene.add(m);
       flyingShells.push({
-        mesh: m,
-        start: new THREE.Vector3(sx, TY + 0.08, rz),
-        delay: 2.0 + i * (2.2 / n),
-        t: 0,
-        dur: 0.34,
+        mesh: m, idx,
+        start: new THREE.Vector3(sx, TY + 0.018 + 0.075, rz),
+        delay: 2.2 + k * (2.2 / n) - dur,
+        t: 0, dur, launched: false,
       });
-    }
-    pumpAnim = 4.9; // 最後 0.42 秒拉護木
+    });
+    loadT = 5.4;                // 槍身抬起、鏡頭推近到裝彈特寫
+    pumpDelay = 4.48; pumpAnim = 0;
+    setShot("reload");
   }
 
   function fx(kind, info = {}) {
     if (kind === "shot") {
       const live = info.shell === "live";
       gunArmed = false;
-      camZoom = 0;
+      if (shotName === "gunItem" || shotName === "zoomMild" || shotName === "item") setShot("home");
+      fovKick = live ? -8 : -3;                  // 擊發瞬間鏡頭猛然前推
       syncMarkerVisibility();
       if (headMesh && headMesh.material && headMesh.material.emissive) headMesh.material.emissive.setHex(0x000000);
       gun.updateMatrixWorld(true);
@@ -668,9 +727,21 @@ function buildScene(THREE, renderer, canvas, handlers) {
       if (live && info.targetPos) {
         burst(new THREE.Vector3(...info.targetPos));
         if (info.targetPos[2] < 0) headFlinch = 1.0;
+        shake = Math.max(shake, 0.2);
       }
     } else if (kind === "pump") {
-      pumpAnim = 0.42;
+      pumpAnim = PUMP_DUR;
+    } else if (kind === "cam") {                // 鏡頭導演：切換鏡位（鏡頭會平滑推移過去）
+      setShot(info.shot || "home", info);
+    } else if (kind === "pulse") {              // 視野衝擊（負值＝猛然前推）
+      fovKick = info.amt === undefined ? -4 : info.amt;
+    } else if (kind === "shake") {
+      if (fxOn) shake = Math.max(shake, info.amt === undefined ? 0.06 : info.amt);
+    } else if (kind === "heal") {               // 回血／中毒的光點：往上飄的綠色（或紅色）粒子
+      const ok = info.ok !== false;
+      const p = info.actor === 0 ? new THREE.Vector3(0, 1.5, 1.95) : new THREE.Vector3(0, 1.72, -1.75);
+      burst(p, { n: 36, color: ok ? 0x7dffb0 : 0xff4466, size: 0.045, spread: 0.7, up: 0.9, g: -0.5, life: 1.3, flat: true });
+      fovKick = ok ? -2 : -4;
     } else if (kind === "load-shells") {
       loadShellsAnim(info.live || 0, info.blank || 0);
     } else if (kind === "dealer-nod") {
@@ -678,7 +749,7 @@ function buildScene(THREE, renderer, canvas, handlers) {
     } else if (kind === "dealer-flinch") {
       headFlinch = 0.85;
     } else if (kind === "zoom") {
-      camZoom = info.on ? 1 : 0;
+      setShot(info.on ? "zoomMild" : "home");
     } else if (kind === "arm") {
       gunArmed = true;
       syncMarkerVisibility();
@@ -695,7 +766,7 @@ function buildScene(THREE, renderer, canvas, handlers) {
       gunYawTarget = info.target === "self" ? Math.PI : (info.target === "opp" ? 0 : 1.2);
     } else if (kind === "reset-aim") {
       gunArmed = false;
-      camZoom = 0;
+      if (!intro.active && shotName !== "reload") setShot("home");
       syncMarkerVisibility();
       if (headMesh && headMesh.material && headMesh.material.emissive) headMesh.material.emissive.setHex(0x000000);
       gunYawTarget = 1.2;
@@ -748,10 +819,102 @@ function buildScene(THREE, renderer, canvas, handlers) {
     const w = window.innerWidth, h = window.innerHeight, a = w / h;
     renderer.setSize(w, h, false);
     const c = camOverride || cameraFor(a);
+    baseFov = c.fov; introKeysCache = null;
     camera.aspect = a; camera.fov = c.fov; camera.updateProjectionMatrix();
     camPos.set(...c.pos); camLook.set(...c.look);
   }
   window.addEventListener("resize", resize); resize();
+
+  // ---------------- 鏡頭導演：每個鏡位回傳「相機位置、注視點、視野偏移」，frame() 會平滑地推移過去
+  const V3 = (x, y, z) => new THREE.Vector3(x, y, z);
+  const camCur = { pos: V3(0, 0, 0), look: V3(0, 0, 0), fov: 0 };
+  const camGoal = { pos: V3(0, 0, 0), look: V3(0, 0, 0), fov: 0 };
+  const SHOT = {
+    home(o) { o.pos.copy(camPos); o.look.copy(camLook); o.fov = 0; },
+    zoomMild(o) { o.pos.set(camPos.x, camPos.y - 0.14, camPos.z - 0.45); o.look.copy(camLook); o.fov = -3; },
+    // 裝彈：鏡頭移到托盤與槍之間偏高的位置，看著子彈一發發飛進裝彈口
+    reload(o) { o.pos.set(0.62, TY + 0.82, 1.75); o.look.set(0.48, TY + 0.1, -0.08); o.fov = -6; },
+    // 道具對著槍使用（手鋸、逆轉器、放大鏡）：貼近槍身特寫
+    gunItem(o) { const g = gun.position; o.pos.set(g.x * 0.5 + 0.16, g.y + 0.6, g.z + 1.5); o.look.set(g.x, g.y + 0.06, g.z - 0.2); o.fov = -9; },
+    // 其他道具：看著使用者面前的展示位置（自己用＝鏡頭俯近桌面；莊家用＝推向莊家那側）
+    item(o, a) {
+      if (a && a.user === 1) { o.pos.set(0.18, camPos.y - 0.2, camPos.z - 0.75); o.look.set(0, TY + 0.5, -0.55); o.fov = -5; }
+      else { o.pos.set(0, camPos.y - 0.32, camPos.z - 0.85); o.look.set(0, TY + 0.38, 0.55); o.fov = -4; }
+    },
+    aimOpp(o) { o.pos.set(0.1, camPos.y - 0.12, camPos.z - 0.55); o.look.set(0, 1.55, -2.0); o.fov = -7; },
+    aimSelf(o, a) {
+      if (a && a.actor === 1) { const g = gun.position; o.pos.set(0, camPos.y - 0.1, camPos.z - 0.35); o.look.set(g.x * 0.6, g.y + 0.1, g.z); o.fov = -6; }
+      else { o.pos.set(camPos.x, camPos.y - 0.1, camPos.z - 0.2); o.look.copy(camLook); o.fov = -3; }
+    },
+  };
+  function setShot(name, arg) { shotName = name; shotArg = arg || null; }
+
+  // ---------------- 開場運鏡：鐵門 → 走進地下室 → 莊家抬頭 → 回到牌桌鏡位
+  const clamp01 = (x) => Math.max(0, Math.min(1, x));
+  const sm = (x) => { x = clamp01(x); return x * x * (3 - 2 * x); };
+  const hash01 = (n) => { const v = Math.sin(n * 12.9898) * 43758.5453; return v - Math.floor(v); };
+  const introTmp = [0, 0, 0, 0, 0, 0, 0], introLook = V3(0, 0, 0);
+  const INTRO_CUES = [[1.7, "door"], [3.1, "step"], [3.66, "step"], [4.22, "step"], [4.78, "step"], [5.34, "step"],
+    [4.0, "bulb"], [4.3, "bulb"], [4.75, "bulb"], [6.4, "heartbeat"], [7.0, "title"], [9.3, "leave"]];
+  function introKeys() {
+    if (!introKeysCache) introKeysCache = [
+      // [秒, 相機 x y z, 注視 x y z, 視野]
+      [0.0, 0, 1.55, 7.7, 0, 1.45, 4.2, 64],      // 門外：鐵門緊閉
+      [1.9, 0, 1.55, 6.8, 0, 1.5, 4.0, 62],       // 緩緩推近
+      [3.5, 0, 1.62, 5.6, 0, 1.6, 3.0, 58],       // 門開了，光線漏出
+      [5.3, 0, 1.68, 3.7, 0, 1.55, -0.8, 54],     // 走進地下室，燈泡閃爍
+      [7.0, 0, 1.78, 1.75, 0, 1.78, -2.0, 40],    // 莊家抬頭，臉部特寫
+      [intro.dur, camPos.x, camPos.y, camPos.z, camLook.x, camLook.y, camLook.z, baseFov],  // 拉回牌桌鏡位
+    ];
+    return introKeysCache;
+  }
+  // 非等距時間的 Catmull-Rom（Hermite）取樣：鏡頭路徑平順、經過關鍵鏡位時不會停頓
+  function sampleKeys(keys, t, out) {
+    let i = 0;
+    while (i < keys.length - 2 && t > keys[i + 1][0]) i++;
+    const k0 = keys[Math.max(0, i - 1)], k1 = keys[i], k2 = keys[i + 1], k3 = keys[Math.min(keys.length - 1, i + 2)];
+    const dt = k2[0] - k1[0], u = clamp01((t - k1[0]) / dt), u2 = u * u, u3 = u2 * u;
+    const h00 = 2 * u3 - 3 * u2 + 1, h10 = u3 - 2 * u2 + u, h01 = -2 * u3 + 3 * u2, h11 = u3 - u2;
+    for (let c = 1; c < 8; c++) {
+      const m1 = i === 0 ? (k2[c] - k1[c]) / dt : (k2[c] - k0[c]) / (k2[0] - k0[0]);
+      const m2 = i + 1 === keys.length - 1 ? (k2[c] - k1[c]) / dt : (k3[c] - k1[c]) / (k3[0] - k1[0]);
+      out[c - 1] = h00 * k1[c] + h10 * dt * m1 + h01 * k2[c] + h11 * dt * m2;
+    }
+  }
+  function setLightF(f) { for (const r of lightReg) r.l.intensity = r.base * f; }
+  function introStep(dt) {
+    const t0 = intro.t; intro.t += dt; const t = intro.t;
+    sampleKeys(introKeys(), Math.min(t, intro.dur), introTmp);
+    const walk = sm((t - 2.9) / 0.7) * (1 - sm((t - 6.0) / 1.2));           // 走路時才有的上下晃動
+    camera.position.set(introTmp[0] + Math.sin(t * 5.3) * 0.012 * walk, introTmp[1] + Math.sin(t * 10.6) * 0.02 * walk, introTmp[2]);
+    introLook.set(introTmp[3], introTmp[4], introTmp[5]);
+    camera.lookAt(introLook);
+    camera.fov = introTmp[6]; camera.updateProjectionMatrix();
+    // 鐵門向內推開
+    const open = sm((t - 1.7) / 1.7);
+    leafL.rotation.y = 1.45 * open; leafR.rotation.y = -1.45 * open;
+    doorLight.intensity = 1.3 * (1 - sm((t - 3.0) / 1.6));
+    // 燈光：全暗 → 燈泡接觸不良般閃爍 → 全亮
+    let f;
+    if (t < 3.6) f = 0.04 + 0.03 * sm((t - 1.7) / 1.7);
+    else if (t < 5.3) { const s = Math.floor(t * 12); f = hash01(s) > 0.45 ? 0.55 + 0.3 * hash01(s + 7) : 0.05; }
+    else f = 0.6 + 0.4 * sm((t - 5.3) / 1.2);
+    setLightF(f);
+    // 莊家：低著頭 → 慢慢抬頭、轉向鏡頭
+    intro.bow = 0.62 * (1 - sm((t - 5.6) / 1.5));
+    intro.turn = 0.55 * (1 - sm((t - 5.9) / 1.6));
+    for (const [at, name] of INTRO_CUES) if (t0 < at && t >= at && intro.onCue) { try { intro.onCue(name); } catch { /* 音效失敗不影響畫面 */ } }
+    if (t >= intro.dur) introFinish();
+  }
+  function introFinish() {
+    intro.active = false;
+    setLightF(1); doorLight.intensity = 0; introRig.visible = false;
+    intro.bow = 0; intro.turn = 0;
+    camera.fov = baseFov; camera.updateProjectionMatrix();
+    camInit = false; setShot("home");
+    const r = intro.resolve; intro.resolve = null; intro.promise = null;
+    if (r) r();
+  }
 
   let last = performance.now(), t = 0;
   function loop(now) {
@@ -776,7 +939,10 @@ function buildScene(THREE, renderer, canvas, handlers) {
     gun.rotation.order = "YXZ";
     gun.rotation.y += (yawGoal - gun.rotation.y) * Math.min(1, dt * 9);
     gunPitchKick *= Math.pow(0.0008, dt);
-    gun.rotation.x = gunPitchKick + selfPose * (held === 0 ? 0.65 : 0.4);
+    loadT = Math.max(0, loadT - dt);
+    loadPose += ((loadT > 0 ? 1 : 0) - loadPose) * Math.min(1, dt * 5);
+    loadKick *= Math.pow(0.0005, dt);
+    gun.rotation.x = gunPitchKick + selfPose * (held === 0 ? 0.65 : 0.4) + loadPose * 0.3 - loadKick * 0.1;
 
     gunRecoilZ *= Math.pow(0.0015, dt);
     const fwdX = Math.sin(gun.rotation.y);
@@ -791,7 +957,7 @@ function buildScene(THREE, renderer, canvas, handlers) {
     gun.position.x = gunSideX + fwdX * gunRecoilZ;
     gun.position.z = gunHoldZ + fwdZ * gunRecoilZ;
 
-    const targetGunY = TY + (held !== null ? 0.3 : gunArmed ? 0.14 : 0.048) + gunPitchKick * 0.12;
+    const targetGunY = TY + (held !== null ? 0.3 : gunArmed ? 0.14 : 0.048) + gunPitchKick * 0.12 + loadPose * 0.11 - loadKick * 0.035;
     gunBaseY = (gunBaseY ?? gun.position.y) + (targetGunY - (gunBaseY ?? gun.position.y)) * Math.min(1, dt * 9);
     gun.position.y = gunBaseY;
     // 自己：槍身從右下方斜伸向下巴；對手：槍口上斜
@@ -801,32 +967,48 @@ function buildScene(THREE, renderer, canvas, handlers) {
       gun.position.z += (camPos.z - 1.65 - gun.position.z) * selfPose;
     } else gun.position.y += selfPose * 0.12;
 
-    // 護木上膛（Pump-action）前後滑動
+    // 護木上膛（Pump-action）：向後拉到底、停一下、再推回去，推回時槍身震一下
+    if (pumpDelay > 0) { pumpDelay -= dt; if (pumpDelay <= 0) pumpAnim = PUMP_DUR; }
     if (pump) {
       if (pumpAnim > 0) {
+        const was = pumpAnim;
         pumpAnim = Math.max(0, pumpAnim - dt);
-        const phase = pumpAnim < 0.42 ? Math.sin((pumpAnim / 0.42) * Math.PI) : 0;
-        pump.position.z = -0.43 + phase * 0.13;
+        const u = 1 - pumpAnim / PUMP_DUR;
+        const ez = (x) => x * x * (3 - 2 * x);
+        const stroke = u < 0.45 ? ez(u / 0.45) : u < 0.58 ? 1 : 1 - ez((u - 0.58) / 0.42);
+        pump.position.z = -0.43 + stroke * 0.16;
+        if (was > 0 && pumpAnim === 0) { loadKick = Math.max(loadKick, 0.8); if (fxOn) shake = Math.max(shake, 0.03); }
       } else {
         pump.position.z = -0.43;
       }
     }
 
-    // 裝彈飛入槍膛動畫
+    // 裝彈：子彈從托盤拿起 → 弧線飛行 → 轉成與槍管平行 → 塞進裝彈口（槍身下沉＋閃光）
     for (let i = flyingShells.length - 1; i >= 0; i--) {
       const f = flyingShells[i];
       f.t += dt;
       if (f.t < f.delay) continue;
-      f.mesh.visible = true;
+      if (!f.launched) {
+        f.launched = true; f.mesh.visible = true;
+        if (rackShells[f.idx]) rackShells[f.idx].visible = false;     // 托盤上那一發被拿走
+      }
       const u = Math.min(1, (f.t - f.delay) / f.dur);
-      const ease = u * u * (3 - 2 * u);
-      const target = new THREE.Vector3(gun.position.x, gun.position.y + 0.02, gun.position.z);
-      f.mesh.position.lerpVectors(f.start, target, ease);
-      f.mesh.position.y += Math.sin(u * Math.PI) * 0.24;
-      f.mesh.rotation.z = u * Math.PI * 2;
+      const e = u * u * (3 - 2 * u);
+      gun.updateMatrixWorld(true);
+      const p2 = gun.localToWorld(new THREE.Vector3(0.02, 0.05, -0.05));   // 裝彈口
+      const p0 = f.start, px = (p0.x + p2.x) / 2, py = Math.max(p0.y, p2.y) + 0.36, pz = (p0.z + p2.z) / 2;
+      const a = (1 - e) * (1 - e), b = 2 * (1 - e) * e, c = e * e;
+      f.mesh.position.set(a * p0.x + b * px + c * p2.x, a * p0.y + b * py + c * p2.y, a * p0.z + b * pz + c * p2.z);
+      qFrom.setFromAxisAngle(X_AXIS, 0.24);                                // 托盤上微傾直立
+      gun.getWorldQuaternion(gunQ);
+      qTo.copy(gunQ).multiply(qRotX);                                       // 槍口朝向 -z
+      f.mesh.quaternion.copy(qFrom).slerp(qTo, e);
+      const s = 1 - 0.3 * clamp01((u - 0.7) / 0.3);
+      f.mesh.scale.set(s, s, s);
       if (u >= 1) {
         scene.remove(f.mesh);
         flyingShells.splice(i, 1);
+        loadKick = 1; portPulse = 1;
       }
     }
 
@@ -853,36 +1035,56 @@ function buildScene(THREE, renderer, canvas, handlers) {
     }
 
     muzzle.intensity = Math.max(0, muzzle.intensity - dt * 42);
+    portPulse = Math.max(0, portPulse - dt * 6);
+    if (portPulse > 0) { portLight.position.copy(gun.localToWorld(new THREE.Vector3(0.02, 0.08, -0.05))); }
+    portLight.intensity = portPulse * 1.6;
     updateHands(t);
 
     // 莊家頭部呼吸擺動、受擊後仰與點頭嘲諷
     headFlinch *= Math.pow(0.01, dt);
     headNod *= Math.pow(0.015, dt);
-    dealerHead.rotation.x = -headFlinch * 0.48 + Math.sin(headNod * Math.PI * 3) * headNod * 0.22;
+    dealerHead.rotation.x = -headFlinch * 0.48 + Math.sin(headNod * Math.PI * 3) * headNod * 0.22 + intro.bow;
+    dealerHead.rotation.y = intro.turn;
     dealerHead.rotation.z = Math.sin(t * 0.6) * 0.04;
 
-    // 鏡頭呼吸微晃 + 震動 + 拉近特寫
+    // 鏡頭：開場運鏡，或「鏡頭導演」的平滑鏡位切換 + 呼吸微晃 + 震動 + 擊發時的視野衝擊
     shake = Math.max(0, shake - dt * 0.55);
-    const breathX = fxOn ? Math.sin(t * 0.7) * 0.012 : 0;
-    const breathY = fxOn ? Math.cos(t * 0.95) * 0.009 : 0;
-    const zoomOffsetZ = camZoom * -0.45;
-    const zoomOffsetY = camZoom * -0.14 + (held === 0 ? -0.07 : 0); // 自己持槍時鏡頭微降
-    camera.position.set(
-      camPos.x + breathX + (Math.random() - 0.5) * shake,
-      camPos.y + breathY + zoomOffsetY + (Math.random() - 0.5) * shake,
-      camPos.z + zoomOffsetZ
-    );
-    camera.lookAt(camLook);
+    if (intro.active) {
+      introStep(dt);
+    } else {
+      if (shotName === "reload" && loadT <= 0) setShot("home");
+      (SHOT[shotName] || SHOT.home)(camGoal, shotArg);
+      const kk = camInit ? 1 - Math.exp(-dt * (shotName === "home" ? 2.0 : 2.6)) : 1;
+      camInit = true;
+      camCur.pos.x += (camGoal.pos.x - camCur.pos.x) * kk;
+      camCur.pos.y += (camGoal.pos.y - camCur.pos.y) * kk;
+      camCur.pos.z += (camGoal.pos.z - camCur.pos.z) * kk;
+      camCur.look.x += (camGoal.look.x - camCur.look.x) * kk;
+      camCur.look.y += (camGoal.look.y - camCur.look.y) * kk;
+      camCur.look.z += (camGoal.look.z - camCur.look.z) * kk;
+      camCur.fov += (camGoal.fov - camCur.fov) * kk;
+      fovKick *= Math.pow(0.01, dt);
+      const breathX = fxOn ? Math.sin(t * 0.7) * 0.012 : 0;
+      const breathY = fxOn ? Math.cos(t * 0.95) * 0.009 : 0;
+      camera.position.set(
+        camCur.pos.x + breathX + (Math.random() - 0.5) * shake,
+        camCur.pos.y + breathY + (held === 0 ? -0.07 : 0) + (Math.random() - 0.5) * shake,   // 自己持槍時鏡頭微降
+        camCur.pos.z
+      );
+      camera.lookAt(camCur.look);
+      const fv = baseFov + camCur.fov + fovKick;
+      if (Math.abs(camera.fov - fv) > 0.01) { camera.fov = fv; camera.updateProjectionMatrix(); }
+    }
 
     for (let i = parts.length - 1; i >= 0; i--) {
       const p = parts[i]; p.t += dt;
       const a = p.pts.geometry.attributes.position;
       for (let k = 0; k < p.vel.length; k++) {
-        p.vel[k].y -= 4 * dt;
+        p.vel[k].y -= p.g * dt;
         a.setXYZ(k, a.getX(k) + p.vel[k].x * dt, a.getY(k) + p.vel[k].y * dt, a.getZ(k) + p.vel[k].z * dt);
       }
-      a.needsUpdate = true; p.pts.material.opacity = Math.max(0, 1 - p.t / 0.9);
-      if (p.t > 0.9) { scene.remove(p.pts); p.pts.geometry.dispose(); p.pts.material.dispose(); parts.splice(i, 1); }
+      a.needsUpdate = true; p.pts.material.opacity = Math.max(0, 1 - p.t / p.life);
+      if (p.t > p.life) { scene.remove(p.pts); p.pts.geometry.dispose(); p.pts.material.dispose(); parts.splice(i, 1); }
     }
     renderer.render(scene, camera);
   }
@@ -890,6 +1092,21 @@ function buildScene(THREE, renderer, canvas, handlers) {
 
   return {
     setFx(on) { fxOn = on; },
+    intro: {
+      // 開始 3D 開場運鏡；回傳的 Promise 在運鏡結束（或被 cancel）時完成
+      start(onCue) {
+        if (intro.active) { introFinish(); }
+        intro.active = true; intro.t = 0; intro.onCue = onCue || null;
+        introRig.visible = true; leafL.rotation.y = 0; leafR.rotation.y = 0;
+        gunHolder = null; gunArmed = false; headFlinch = 0; headNod = 0;
+        intro.promise = new Promise((res) => { intro.resolve = res; });
+        const pr = intro.promise;
+        introStep(0);                     // 立刻套用第一個鏡位與燈光
+        return pr;
+      },
+      cancel() { if (intro.active) introFinish(); },
+      get active() { return intro.active; },
+    },
     kit: {
       THREE, scene, camera, canvas,
       gunPoint: (x, y, z) => { gun.updateMatrixWorld(true); return gun.localToWorld(new THREE.Vector3(x, y, z)); },
@@ -902,7 +1119,7 @@ function buildScene(THREE, renderer, canvas, handlers) {
       },
     },
     reveal(live, blank) { rebuildRack(live, blank); rack.visible = true; },
-    hideRack() { rack.visible = false; while (rack.children.length) rack.remove(rack.children[0]); },
+    hideRack() { rack.visible = false; rackShells.length = 0; while (rack.children.length) rack.remove(rack.children[0]); },
     fx,
     setHp(hp) { if (lastState) drawBoard(lastState, hp); },
     update(state) {
@@ -932,6 +1149,9 @@ function buildScene(THREE, renderer, canvas, handlers) {
         cuffs: cuffObjs.map((o) => o.visible),
         barrelScale: barrel.scale.y,
         parts: parts.length,
+        shot: shotName,
+        intro: intro.active,
+        flying: flyingShells.length,
       };
     },
   };

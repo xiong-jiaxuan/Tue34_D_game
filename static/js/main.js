@@ -4,6 +4,7 @@ import { createScene } from "./scene.js";
 import * as sound from "./sound.js";
 import { runItemBoxes } from "./itembox.js";
 import { playItemFx, flyItem } from "./itemfx.js";
+import { startFlow, attachScene } from "./intro.js";
 import { slot, TY } from "./world.js";
 
 const $ = (id) => document.getElementById(id);
@@ -85,9 +86,11 @@ async function init() {
     if (r.ok && r.state.phase !== "game_over" && !urlRoom) $("resume-btn").hidden = false;
     else { api.clearSaved(); api.setSession(null); }
   }
+  startFlow(!$("resume-btn").hidden);
   createScene($("scene"), { onPick: onScenePick, onHover: onSceneHover, onFatal: showSceneFail }).then((s) => {
     if (!s) { showSceneFail((window.__sceneStatus && window.__sceneStatus.reason) || "原因不明"); return; }
     scene = s; safe(() => scene.setFx(fxOn));
+    attachScene(s);                          // 開場動畫要用同一個 3D 場景做運鏡
     if (state) render();
   }).catch((e) => showSceneFail("場景初始化錯誤：" + ((e && e.message) || e)));
 }
@@ -447,6 +450,7 @@ async function playShot(ev) {
   if (scene) safe(() => scene.fx("grab", { actor: ev.actor }));
   await hold(900);
   if (scene) safe(() => scene.fx("aim", { target }));
+  if (scene) safe(() => scene.fx("cam", { shot: target === "opp" ? "aimOpp" : "aimSelf", actor: ev.actor }));   // 鏡頭推向被瞄準的一方
   sound.play("arm");
   await hold(500);
   sound.play("heartbeat");
@@ -459,6 +463,7 @@ async function playShot(ev) {
   if (scene) safe(() => scene.setHp(ev.hp));
   if (ev.shell === "live") hpPopup(`-${ev.damage}`, ev.target === 0);
   await hold(ev.hp && Object.values(ev.hp).includes(0) ? 3500 : 1000);
+  if (scene) safe(() => scene.fx("cam", { shot: "home" }));
 }
 
 function hpPopup(text, mine) {
@@ -488,6 +493,7 @@ function applyFx(ev) {
   } else if (ev.t === "medicine") {
     sound.play(ev.success ? "heal" : "hurt");
     ui.flash(ev.success ? "heal" : "hurt");
+    if (scene) safe(() => scene.fx("heal", { actor: ev.actor, ok: !!ev.success }));
     if (scene && !ev.success && ev.actor === 1) safe(() => scene.fx("dealer-flinch"));
   } else if (ev.t === "item") {
     if (ev.item === "cigarette") {
@@ -520,7 +526,8 @@ async function reveal(ev) {
   if (scene) {
     safe(() => scene.reveal(ev.live, ev.blank));
     safe(() => scene.fx("load-shells", { live: ev.live, blank: ev.blank }));
-    setTimeout(() => { ui.hideReveal(); safe(() => scene.hideRack()); }, FAST ? 100 : 2000);
+    setTimeout(() => ui.hideReveal(), FAST ? 100 : 2000);
+    setTimeout(() => safe(() => scene.hideRack()), FAST ? 100 : 4900);   // 托盤要等最後一發子彈被取走才收起
   }
   const total = (ev.live || 0) + (ev.blank || 0);
   for (let i = 0; i < total; i++) {
@@ -684,4 +691,4 @@ async function playAgain(gameNo) {
 }
 
 window.__dg = { get state() { return state; }, get busy() { return busy || playing || pollBusy; }, get seq() { return seq; }, get scene() { return scene; } };
-init();
+init().catch((e) => { console.warn(e); startFlow(false); });
